@@ -468,7 +468,9 @@ call returned — not simply the newest message, which may be your notes or some
 newer. It must open with exactly one code fence, and the first line inside that fence
 must equal the first line of the runner's output character for character. The runner's
 output is the authority; don't check it against a remembered format. Then check the whole message, not only its opening, against the runner output you saved: write the message text exactly as the connector returned it
-(from its opening fence to its closing fence, without the connector's banner, "Sent using" footer or thread note) to a file, for the brief from the read above and for the details
+(from its opening fence to its closing fence, without the connector's banner, "Sent using" footer or thread note; if the connector
+shows the message with "> " at the start of every line, keep those exactly as they came: `--check-post` takes that quote off itself,
+and stripping it by hand is editing what Slack returned) to a file, for the brief from the read above and for the details
 read back from the brief's thread with `slack_read_thread`, and run, once for each,
 `node <checkout>/slack-run.js --check-post <read-back file> --expect <the runner output file> --part brief` (then `--part details`). Each must print `Post OK.`: one code block with
 no fence inside it, and its text identical, character for character, to that part of the runner output. Build each file from what Slack returned, never from the runner output you

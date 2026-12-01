@@ -85,6 +85,38 @@ function stamp(ts, offsetMinutes) {
  * merely ends with one ("I will send the contract tomorrow after Sana has joined the channel"), and a match discards the message whole (adversarial review 2026-10-05, A2). */
 var SYSTEM = /^(?:(?:<@[A-Z0-9]+(?:\|[^>]*)?>|[^\s<>]+(?: [^\s<>]+){0,2})\s+)?(?:(?:has joined|has left) the channel\s*[.!]?|(?:set the channel (?:purpose|topic)|pinned a message|added an integration)\b.*)$/i;
 
+/* A message body the connector has wrapped in a quote.
+ *
+ * Between the reads of 2026-11-14 and 2026-11-24 the connector began returning the body of an app-posted message with every line
+ * prefixed "> ": the opening fence, the "*Sent using*" footer and the "Thread: N replies" note included. Read through that, nothing
+ * here recognised the footer or the thread note, so a thread root's replies were never owed a fetch, and a digest's header was not a
+ * digest's header, so the earlier digest could not be found and corrections typed under it were not read.
+ *
+ * So a body EVERY non-empty line of which is quoted is unquoted, one level, before anything reads it. A body with any line that is not
+ * quoted is left as written: that is someone quoting a line and answering it. A message that is nothing but a quote somebody typed is
+ * unquoted too; its words are the same words, and nothing here ever treated them as anyone else's. A body whose unquoted text would
+ * contain a line that starts a message is left quoted, so text inside a quote can never become a message of its own. */
+var QUOTED = /^>(?: |$)/;
+function unquote(lines) {
+  var said = lines.filter(function (l) { return l.trim() !== ''; });
+  if (!said.length || !said.every(function (l) { return QUOTED.test(l); })) return lines;
+  var out = lines.map(function (l) { return l.replace(/^> ?/, ''); });
+  return out.some(function (l) { return HEADER.test(l) || THREAD_START.test(l) || THREAD_BANNER.test(l); }) ? lines : out;
+}
+/* The body of each message is what follows its "Message TS" line, up to the next message. Banners and identity lines are never touched. */
+function unquoteBodies(lines) {
+  var out = [], body = null;
+  var flush = function () { if (body) { Array.prototype.push.apply(out, unquote(body)); body = null; } };
+  lines.forEach(function (line) {
+    if (HEADER.test(line) || THREAD_START.test(line) || THREAD_BANNER.test(line)) { flush(); out.push(line); return; }
+    if (body) { body.push(line); return; }
+    out.push(line);
+    if (TS_LINE.test(line)) body = [];
+  });
+  flush();
+  return out;
+}
+
 /* Parse one channel or DM read.
  *
  * opts: { channel, members, self, selfUid, tzOffset }
@@ -96,7 +128,7 @@ var SYSTEM = /^(?:(?:<@[A-Z0-9]+(?:\|[^>]*)?>|[^\s<>]+(?: [^\s<>]+){0,2})\s+)?(?
  */
 function parseChannel(text, opts) {
   opts = opts || {};
-  var lines = String(text || '').split(/\r?\n/);
+  var lines = unquoteBodies(String(text || '').split(/\r?\n/));
   var out = [], cur = null, unparsed = 0, dropped = [];
 
   /* The email on a banner is optional — Slack only returns one when the token holds
@@ -230,5 +262,5 @@ function parseChannel(text, opts) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { parseChannel: parseChannel, cleanText: cleanText, stamp: stamp, SYSTEM: SYSTEM };
+  module.exports = { parseChannel: parseChannel, cleanText: cleanText, stamp: stamp, SYSTEM: SYSTEM, unquote: unquote };
 }

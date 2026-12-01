@@ -36,6 +36,7 @@ global.loopKey = loops.loopKey;
 
 var digest = require('./src/digest.js');
 var { readConversation } = require('./src/slack-json.js');
+var { unquote } = require('./src/slack.js');
 var { coverage, emptyResponse, withoutHeader } = require('./src/slack-coverage.js');
 var { fileStore } = require('./src/store.js');
 var restoreLib = require('./src/restore.js');
@@ -408,9 +409,17 @@ function checkPost(file, opts) {
   if (!!opts.expect !== !!opts.part) throw new Error('--check-post: --expect <runner output file> and --part brief|details go together.');
   if (opts.part && opts.part !== 'brief' && opts.part !== 'details') throw new Error('--check-post: --part is brief or details, got "' + opts.part + '".');
   var t = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trim();
+  /* The file holds the message exactly as the connector returned it. The connector may wrap the whole message in a quote ("> " on every line): that is
+   * taken off here, by the parser's own rule (src/slack.js unquote), so the run never has to edit what Slack sent to make it pass. */
+  t = unquote(t.split('\n')).join('\n').trim();
   var count = t.split('```').length - 1;
-  if (count !== 2 || t.slice(0, 3) !== '```' || t.slice(-3) !== '```') {
+  if (count !== 2) {
     throw new Error('Post BROKEN — the message must be one code block: opening and closing fence and no other (found ' + count + '). Repost it from the runner output, unchanged, and say so in the notes.');
+  }
+  if (t.slice(0, 3) !== '```' || t.slice(-3) !== '```') {
+    /* Two fences, in the wrong place: something sits outside the block in Slack, or the file was not cut from fence to fence. Say which end. */
+    var end = t.slice(0, 3) !== '```' ? 'starts with ' + JSON.stringify(t.slice(0, 12)) : 'ends with ' + JSON.stringify(t.slice(-12));
+    throw new Error('Post BROKEN — the message must open and close with its fence, and the text read back ' + end + '. If that text is in the message in Slack, repost it from the runner output, unchanged, and say so in the notes; if it is not, the read-back file holds more than the message: write it again from the connector response, from the opening fence to the closing one.');
   }
   if (opts.expect) {
     if (!fs.existsSync(opts.expect) || !fs.statSync(opts.expect).isFile()) throw new Error('--check-post: --expect ' + opts.expect + ' does not exist.');
