@@ -63,17 +63,29 @@ function guests(e) {
  *
  * Takes the object or the raw JSON string. `events` is itself absent when the window
  * is empty, which is the same absent-not-empty habit as everything else here. */
+/* What only a calendar response carries. An empty window omits `events` (see above), so an absent list cannot by itself tell an empty diary from a
+ * response that is not a calendar at all. Until 2026-12-01 nothing told them apart: `{}`, an empty file, `{"message": "Rate limit exceeded"}` and
+ * `{"events": null}` all read as a quiet diary, the read counted as complete, and the ledger stopped keeping meeting items it then could not see
+ * (stress test 2026-12-01). A response with no events list must show it is a calendar by one of the fields Google always sends with one. */
+var CALENDAR_FIELDS = ['kind', 'etag', 'summary', 'updated', 'timeZone', 'accessRole', 'defaultReminders', 'nextSyncToken'];
+
 function parseEvents(response, opts) {
   var tz = opts && typeof opts.tzOffset === 'number' ? opts.tzOffset : undefined;
-  var data = typeof response === 'string' ? JSON.parse(response || '{}') : (response || {});
+  if (response == null) return [];    // no calendar was handed over: whether that matters is the runner's call (useCalendar), not a parse error
+  if (typeof response === 'string' && !response.trim()) throw new Error('The calendar response was empty');
+  var data = typeof response === 'string' ? JSON.parse(response) : response;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('The calendar response was not a calendar response');
   /* An error envelope is not an empty calendar. `events` is absent when the window is empty,
    * so absence proves nothing — but an error marker, or events that are not a list, is a
    * failed read, and treating it as empty let prior meeting items be marked cleared. */
   if (data && (data.error || data.ok === false)) {
     throw new Error('The calendar responded with an error: ' + String(data.error || data.message || 'ok:false').slice(0, 80));
   }
-  if (data && data.events != null && !Array.isArray(data.events)) {
+  if (Object.prototype.hasOwnProperty.call(data, 'events') && !Array.isArray(data.events)) {
     throw new Error('The calendar response had events that were not a list');
+  }
+  if (!Array.isArray(data.events) && !CALENDAR_FIELDS.some(function (k) { return Object.prototype.hasOwnProperty.call(data, k); })) {
+    throw new Error('The calendar response held no events list and nothing that marks it as a calendar');
   }
   return (data.events || []).filter(function (e) {
     /* A cancelled meeting cannot be unprepped, and a declined one is not yours to

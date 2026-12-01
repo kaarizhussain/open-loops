@@ -27,7 +27,19 @@
  * Both were copied from live responses. Neither is documented anywhere, which is the
  * standing risk of parsing a presentation format — but a thread read is the only way
  * to see a reply at all, so there is no version of this that reads one shape. */
-var HEADER = /^=== Message from (.+?)(?:\s+<([^>]+)>)?\s+\(([UWB][A-Z0-9]+)\)\s+at\s+(.*?)\s*===\s*$/;
+var HEADER = /^=== Message from (.+?)(?:\s+<([^>]+)>)?\s+\(([UWB][A-Z0-9]+)\)\s+at\s+(.*?)\s*===$/;
+/* The banner, tested cheaply first. Run on every line, the pattern above backtracked without limit on a line that began like a banner and did not
+ * end like one: "=== Message from a (U0A) at " and 3,000 spaces took 20 seconds, and the time grew far faster than the line (stress test 2026-12-01),
+ * so one typed line could stall the evening run. A banner starts with the words, ends with "===" once its trailing spaces are off (trimmed natively,
+ * not by a pattern), and is a name, an address, an id and a date: never thousands of characters. Only a line that passes all three meets the pattern,
+ * and on such a line the date's "(.*?)\s*===$" always succeeds at once. */
+var HEADER_MAX = 2000;
+function matchHeader(line) {
+  if (String(line).lastIndexOf('=== Message from ', 0) !== 0) return null;
+  var t = String(line).trimEnd();
+  if (t.length > HEADER_MAX || t.slice(-3) !== '===') return null;
+  return t.match(HEADER);
+}
 var THREAD_START = /^\s*(?:===\s*THREAD PARENT MESSAGE\s*===|-{2,}\s*Reply \d+ of \d+\s*-{2,})\s*$/i;
 var THREAD_BANNER = /^\s*===\s*THREAD REPLIES\b/i;
 var FROM_LINE = /^From:\s*(.+?)(?:\s+<([^>]+)>)?\s+\(([UWB][A-Z0-9]+)\)\s*$/;
@@ -83,7 +95,10 @@ function stamp(ts, offsetMinutes) {
  * her the onboarding pack Thursday" is a commitment that was disappearing entirely. */
 /* The notice must be the WHOLE message: who it is about (a mention, or up to three words) and then the notice. An end-anchored phrase still matched a real sentence that
  * merely ends with one ("I will send the contract tomorrow after Sana has joined the channel"), and a match discards the message whole (adversarial review 2026-10-05, A2). */
-var SYSTEM = /^(?:(?:<@[A-Z0-9]+(?:\|[^>]*)?>|[^\s<>]+(?: [^\s<>]+){0,2})\s+)?(?:(?:has joined|has left) the channel\s*[.!]?|(?:set the channel (?:purpose|topic)|pinned a message|added an integration)\b.*)$/i;
+/* And the notice must be the notice, to its end. "pinned a message", "set the channel topic" and "added an integration" used to accept ANYTHING after them, so
+ * "I pinned a message with the schedule and I will send the agenda tomorrow" was a notice and the commitment in it vanished, uncounted (stress test
+ * 2026-12-01). Each now allows only what Slack itself writes after it: "to this channel", or a colon and the topic, purpose or integration's name. */
+var SYSTEM = /^(?:(?:<@[A-Z0-9]+(?:\|[^>]*)?>|[^\s<>]+(?: [^\s<>]+){0,2})\s+)?(?:(?:has joined|has left) the channel\s*[.!]?|set the channel (?:purpose|topic)(?::[^\n]*|\s*[.!]?)|pinned a message(?: to this channel)?\s*[.!]?|added an integration(?: to this channel)?(?::[^\n]*|\s*[.!]?))$/i;
 
 /* A message body the connector has wrapped in a quote.
  *
@@ -101,14 +116,14 @@ function unquote(lines) {
   var said = lines.filter(function (l) { return l.trim() !== ''; });
   if (!said.length || !said.every(function (l) { return QUOTED.test(l); })) return lines;
   var out = lines.map(function (l) { return l.replace(/^> ?/, ''); });
-  return out.some(function (l) { return HEADER.test(l) || THREAD_START.test(l) || THREAD_BANNER.test(l); }) ? lines : out;
+  return out.some(function (l) { return matchHeader(l) || THREAD_START.test(l) || THREAD_BANNER.test(l); }) ? lines : out;
 }
 /* The body of each message is what follows its "Message TS" line, up to the next message. Banners and identity lines are never touched. */
 function unquoteBodies(lines) {
   var out = [], body = null;
   var flush = function () { if (body) { Array.prototype.push.apply(out, unquote(body)); body = null; } };
   lines.forEach(function (line) {
-    if (HEADER.test(line) || THREAD_START.test(line) || THREAD_BANNER.test(line)) { flush(); out.push(line); return; }
+    if (matchHeader(line) || THREAD_START.test(line) || THREAD_BANNER.test(line)) { flush(); out.push(line); return; }
     if (body) { body.push(line); return; }
     out.push(line);
     if (TS_LINE.test(line)) body = [];
@@ -210,7 +225,7 @@ function parseChannel(text, opts) {
   };
 
   lines.forEach(function (line) {
-    var h = line.match(HEADER);
+    var h = matchHeader(line);
     if (h) { start(h[1], h[2], h[3]); return; }      // channel read: identity inline
     if (THREAD_START.test(line)) { start(); return; } // thread read: identity follows
     if (THREAD_BANNER.test(line)) { close(); return; } // a section heading, not a message

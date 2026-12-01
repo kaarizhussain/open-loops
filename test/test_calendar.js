@@ -42,9 +42,12 @@ assert.deepStrictEqual(parseEvents({ accessRole: 'owner', timeZone: 'UTC' }), []
 assert.throws(function () { parseEvents({ error: 'ratelimited', message: 'try later' }); }, /calendar responded with an error/);
 assert.throws(function () { parseEvents({ ok: false }); }, /calendar responded with an error/);
 assert.throws(function () { parseEvents({ events: 'none' }); }, /not a list/);
-assert.deepStrictEqual(parseEvents({}), [], 'while a window with no events still reads as empty');
-assert.deepStrictEqual(parseEvents('{}'), [], 'and it takes the raw string too');
-assert.deepStrictEqual(parseEvents(null), []);
+/* An empty window still carries the calendar's own fields (above), and reads as empty. A bare object does not, and is not a calendar: it used to read
+ * as an empty diary, which let an error envelope with any other shape clear meeting items (stress test 2026-12-01; test_calendar_errors.js). */
+assert.throws(function () { parseEvents({}); }, /nothing that marks it as a calendar/, 'a bare object is not an empty diary');
+assert.throws(function () { parseEvents('{}'); }, /nothing that marks it as a calendar/, 'nor is the raw string of one');
+assert.deepStrictEqual(parseEvents('{"accessRole":"owner","timeZone":"UTC"}'), [], 'the raw string of a real empty window still reads as empty');
+assert.deepStrictEqual(parseEvents(null), [], 'no calendar handed over is not a parse error: the runner decides what it means');
 
 /* --- dateTime, which is the other half of them --- */
 var timed = parseEvents({ events: [{
