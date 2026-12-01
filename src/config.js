@@ -219,6 +219,11 @@ function settings(fs, configPath, run) {
   if (s.useCalendar != null && typeof s.useCalendar !== 'boolean') {
     missing.push('"useCalendar" must be true or false, got ' + JSON.stringify(s.useCalendar));
   }
+  /* A privacy switch. Only `false` turns text storage off, so "false", "no", "off" and 0 all passed the check and kept storing the words the reader
+   * had asked not to keep (stress test 2026-12-01). Anything but true or false is refused before a run can store anything. */
+  if (s.storeText != null && typeof s.storeText !== 'boolean') {
+    missing.push('"storeText" must be true or false, got ' + JSON.stringify(s.storeText));
+  }
   if (missing.length) throw configError('Config is incomplete:\n  ' + missing.join('\n  '));
   /* A calendar is EXPECTED only when the config says so in as many words. The default is true, but a default is not a claim: setups and fixtures that
    * never mention it have never had a missing calendar reported, and still do not. Written as `"useCalendar": true`, it means a run without one says so. */

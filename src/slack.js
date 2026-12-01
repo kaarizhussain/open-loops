@@ -42,6 +42,19 @@ function matchHeader(line) {
 }
 var THREAD_START = /^\s*(?:===\s*THREAD PARENT MESSAGE\s*===|-{2,}\s*Reply \d+ of \d+\s*-{2,})\s*$/i;
 var THREAD_BANNER = /^\s*===\s*THREAD REPLIES\b/i;
+var THREAD_PARENT = /^\s*===\s*THREAD PARENT MESSAGE\s*===\s*$/i;
+/* The replies heading is the connector's, once per thread read, after the parent: "=== THREAD REPLIES (2 total) ===", in every saved read. Anything
+ * else starting the same way is text somebody typed. Treating every such line as the heading ended the message there, and the rest of it was dropped
+ * without being counted (stress test 2026-12-01). `heading` returns a test that says yes to the first heading after a parent and to nothing else. */
+var REPLIES_HEADING = /^\s*===\s*THREAD REPLIES \(\d+ total\)\s*===\s*$/i;
+function heading() {
+  var parent = false;
+  return function (line) {
+    if (THREAD_PARENT.test(line)) { parent = true; return false; }
+    if (parent && REPLIES_HEADING.test(line)) { parent = false; return true; }
+    return false;
+  };
+}
 var FROM_LINE = /^From:\s*(.+?)(?:\s+<([^>]+)>)?\s+\(([UWB][A-Z0-9]+)\)\s*$/;
 var TIME_LINE = /^Time:\s*\S/i;
 var TS_LINE = /^Message TS:\s*([\d.]+)\s*$/;
@@ -120,10 +133,10 @@ function unquote(lines) {
 }
 /* The body of each message is what follows its "Message TS" line, up to the next message. Banners and identity lines are never touched. */
 function unquoteBodies(lines) {
-  var out = [], body = null;
+  var out = [], body = null, isHeading = heading();
   var flush = function () { if (body) { Array.prototype.push.apply(out, unquote(body)); body = null; } };
   lines.forEach(function (line) {
-    if (matchHeader(line) || THREAD_START.test(line) || THREAD_BANNER.test(line)) { flush(); out.push(line); return; }
+    if (matchHeader(line) || THREAD_START.test(line) || isHeading(line)) { flush(); out.push(line); return; }
     if (body) { body.push(line); return; }
     out.push(line);
     if (TS_LINE.test(line)) body = [];
@@ -224,11 +237,12 @@ function parseChannel(text, opts) {
             ts: null, hasThread: false, attach: false, files: '', body: [] };
   };
 
+  var isHeading = heading();
   lines.forEach(function (line) {
     var h = matchHeader(line);
-    if (h) { start(h[1], h[2], h[3]); return; }      // channel read: identity inline
-    if (THREAD_START.test(line)) { start(); return; } // thread read: identity follows
-    if (THREAD_BANNER.test(line)) { close(); return; } // a section heading, not a message
+    if (h) { isHeading(line); start(h[1], h[2], h[3]); return; }      // channel read: identity inline
+    if (THREAD_START.test(line)) { isHeading(line); start(); return; } // thread read: identity follows
+    if (isHeading(line)) { close(); return; }        // a section heading, not a message
     if (!cur) return;                                 // preamble before the first message
 
     // Only fills an identity the banner did not carry, so a body line that happens

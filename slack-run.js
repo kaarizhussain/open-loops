@@ -39,6 +39,7 @@ var { readConversation } = require('./src/slack-json.js');
 var { unquote } = require('./src/slack.js');
 var { coverage, emptyResponse, withoutHeader } = require('./src/slack-coverage.js');
 var { fileStore } = require('./src/store.js');
+var lock = require('./src/lock.js');
 var restoreLib = require('./src/restore.js');
 var identity = require('./src/identity.js');
 var { parseEvents } = require('./src/calendar.js');
@@ -438,8 +439,12 @@ function checkPost(file, opts) {
 }
 
 /* The identity resolver is set for one run and cleared after it, even when the run throws: a later run in the same process must not inherit it. */
+var releaseLedger = null;
 function main(argv) {
-  try { return mainInner(argv); } finally { loops.setIdentityResolver(null); }
+  try { return mainInner(argv); } finally {
+    loops.setIdentityResolver(null);
+    if (releaseLedger) { releaseLedger(); releaseLedger = null; }
+  }
 }
 
 function mainInner(argv) {
@@ -510,7 +515,11 @@ function mainInner(argv) {
   var today = flag('today', input.today || new Date(Date.now() + (Number(cfg.tzOffset) || 0) * 60000).toISOString().slice(0, 10));
   if (!status.validDate(today)) throw new Error('--today must be a real date like 2026-09-30, got "' + today + '".');
   // --ledger is a path as typed, relative to where it was typed; the config's own is beside the config (ledgerFor).
-  var store = fileStore(flag('ledger') ? ledgerFor(fs, flag('ledger'), configPath, true) : cfg.ledger, { noSalt: argv.indexOf('--check') > -1 });
+  var ledgerFile = flag('ledger') ? ledgerFor(fs, flag('ledger'), configPath, true) : cfg.ledger;
+  /* A real digest run holds the ledger from before it reads it until it returns (src/lock.js): a second run on it stops here, before reading
+   * or writing anything. A preview writes nothing and a check never writes the ledger, so neither takes it. Released in main(). */
+  if (argv.indexOf('--dry') === -1 && argv.indexOf('--check') === -1) releaseLedger = lock.acquire(path.resolve(ledgerFile));
+  var store = fileStore(ledgerFile, { noSalt: argv.indexOf('--check') > -1 });
   store.beginRun(today);    // a second run today starts from before the first
   if (cfg.storeText === false) store.dropText();
 
@@ -553,7 +562,12 @@ function mainInner(argv) {
    * rather than a list of one. [].concat takes both, so a shape slip no longer kills the
    * unattended run before it can say anything at all. */
   var convs = [].concat(input.conversations || []), threadsIn = [].concat(input.threads || []);
-  convs.forEach(function (c) {
+  /* An entry that is not a conversation at all (null, a bare name, a number) is one the model meant to hand over and did not. It used to throw
+   * on its first field and take the whole run down, every other channel with it (stress test 2026-12-01). It is reported as not read, by its
+   * place in the list, which makes the read incomplete: whatever it was meant to hold stays not-verified rather than reading as cleared. */
+  var isEntry = function (x) { return !!x && typeof x === 'object' && !Array.isArray(x); };
+  convs.forEach(function (c, i) {
+    if (!isEntry(c)) { failed.push('conversation ' + (i + 1)); return; }
     if (!allowed(c.channel)) { skipped++; return; }
     var got;
     try {
@@ -600,7 +614,8 @@ function mainInner(argv) {
    * and the root belongs to the thread rather than to the channel it sits in. Keying
    * the whole thread on the root's timestamp gives closure matching a real boundary,
    * the only one Slack offers that is as tight as an email thread's. */
-  threadsIn.forEach(function (t) {
+  threadsIn.forEach(function (t, i) {
+    if (!isEntry(t)) { failed.push('thread ' + (i + 1)); return; }
     // A thread inherits its channel's scope — excluding #hr and then reading a thread
     // inside it would be an exclusion that does not exclude.
     if (!allowed(t.channel)) { skippedThreads++; return; }
@@ -1086,7 +1101,7 @@ if (require.main === module) {
   } catch (e) {
     queueCrash(process.argv.slice(2), e);
     console.error('open-loops: ' + e.message);
-    process.exit(e && e.exitCode || 1);    // 3: the configuration cannot be used · 4: the ledger cannot be read · 1: anything else
+    process.exit(e && e.exitCode || 1);    // 3: the configuration cannot be used · 4: the ledger cannot be read · 5: another run is writing the ledger · 1: anything else
   }
 }
 

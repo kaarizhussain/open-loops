@@ -68,7 +68,11 @@ function writeRequests(dir, requests) {
 
 /* Only the structured request is kept: an id, what it points at, when. Never the words the reader used. A request for something already
  * waiting is the same request. Finished requests the ledger has logged are dropped after a month. */
+/* Read, add, write: held under a lock on restores.json (src/lock.js), so two requests made at once cannot each write a file without the other's. */
 function addRequest(dir, target, log, now, keyOf) {
+  return require('./lock.js').withLock(file(dir), function () { return addRequestLocked(dir, target, log, now, keyOf); });
+}
+function addRequestLocked(dir, target, log, now, keyOf) {
   var cur = loadRequests(dir);
   if (cur.damaged) throw new Error('restores.json could not be read, so nothing was queued. The file was preserved. Ask your assistant to inspect it before trying again.');
   var same = function (r) { return target.ref ? r.ref === target.ref : r.digest && r.digest.ref === target.digest.ref && r.digest.n === target.digest.n; };
