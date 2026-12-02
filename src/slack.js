@@ -136,7 +136,9 @@ function unquoteBodies(lines) {
   var out = [], body = null, isHeading = heading();
   var flush = function () { if (body) { Array.prototype.push.apply(out, unquote(body)); body = null; } };
   lines.forEach(function (line) {
-    if (matchHeader(line) || THREAD_START.test(line) || isHeading(line)) { flush(); out.push(line); return; }
+    // isHeading must see every line: the parent line it waits for also matches THREAD_START, so it cannot sit behind it in an ||.
+    var replies = isHeading(line);
+    if (matchHeader(line) || THREAD_START.test(line) || replies) { flush(); out.push(line); return; }
     if (body) { body.push(line); return; }
     out.push(line);
     if (TS_LINE.test(line)) body = [];

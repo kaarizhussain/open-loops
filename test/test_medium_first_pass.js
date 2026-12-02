@@ -54,6 +54,20 @@ var thread = function (replyBody) {
 // The connector's own heading still ends the parent and is not text.
 var real = slack.parseChannel(thread('On it.'), { channel: '#c', threadId: TS });
 assert.ok(real.every(function (m) { return m.body.indexOf('THREAD REPLIES') === -1; }));
+/* And it still ends a QUOTED parent. The connector quotes an app-posted body line by line; the first version of this fix let the parent line pass
+ * the heading check by, so the real heading was not seen, the parent's body ran on into it, stayed quoted, and the digest at the top of its own
+ * thread was not a digest: the 2026-12-01 run reported the previous digest's thread as unmatched, and a correction typed there would not apply. */
+var quotedThread = ['=== THREAD PARENT MESSAGE ===', 'From: Alex Rivera <alex@example.com> (U0EXAMPLE001)', 'Time: 2026-11-30 11:37:25 EST', 'Message TS: 1796056645.711779',
+  '> ```OPEN LOOPS — for 2026-11-30 · Mon · ref 11d1', '> 0 open', '> Nothing outstanding. Genuinely — the list is empty.', '>', '> Reply  3 7 not real · k 1 4 already knew```',
+  '> *Sent using* <@U0EXAMPLE009|Claude>', '', '=== THREAD REPLIES (1 total) ===', '', '--- Reply 1 of 1 ---', 'From: Alex Rivera <alex@example.com> (U0EXAMPLE001)',
+  'Time: 2026-11-30 11:37:30 EST', 'Message TS: 1796056650.873299', '> ```OPEN LOOPS DETAILS — for 2026-11-30', '> Read 0 messages.```', '> *Sent using* <@U0EXAMPLE009|Claude>'].join(NL);
+var qt = slack.parseChannel(quotedThread, { channel: 'DM', threadId: '1796056645.711779', self: ME, selfUid: 'U0EXAMPLE001' });
+assert.strictEqual(qt.length, 2, 'parent and one reply');
+assert.ok(/^```OPEN LOOPS — for 2026-11-30 · Mon · ref 11d1\n0 open/.test(qt[0].body), 'the quoted parent is unquoted: ' + JSON.stringify(qt[0].body.slice(0, 60)));
+assert.ok(qt[0].body.indexOf('THREAD REPLIES') === -1, 'and ends at the heading');
+var sq = setup({ conversations: [ops], dmThread: [{ root: '1796056645.711779', text: quotedThread }] });
+var qout = main([sq.input, '--config', sq.cfg, '--dry']);
+assert.ok(!/NOT APPLIED/.test(qout), 'the previous digest is found, so nothing is unmatched' + NL + qout);
 
 /* ------------------------------ #10 one digest run at a time ------------------------------ */
 var exited = cp.spawnSync(process.execPath, ['-e', '0']).pid;    // a process id that is no longer running
