@@ -606,6 +606,11 @@ function renderBrief(s) {
     if (knew) took.push(knew + ' marked already known' + span(b.markedRanges && b.markedRanges.knew));
     p('Took your last reply — ' + took.join(' · ') + '.');
   }
+  /* A reply whose text changed since a run read it is read again. Said, because an edit cannot take back what the earlier version marked, and a
+   * reader who edited "2" into "3" would otherwise expect item 2 back. */
+  (b.editedReplies || []).slice(0, 3).forEach(function (t) {
+    p('Read your edited reply "' + String(t).slice(0, 40) + '" again. An edit adds to what the earlier version marked; it does not undo it.');
+  });
   /* A reply that named an item number but did not lead with it. Not acted on — "call
    * Dana at 3" is a note, and the self-DM is where notes live — but never silently, or
    * somebody retypes the same correction all week wondering why the item will not go

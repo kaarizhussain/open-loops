@@ -84,6 +84,13 @@ function parseEvents(response, opts) {
   if (Object.prototype.hasOwnProperty.call(data, 'events') && !Array.isArray(data.events)) {
     throw new Error('The calendar response had events that were not a list');
   }
+  /* A response that says more pages remain is a part of the diary, and a meeting on a page not handed over would read as gone. No real response
+   * has carried one (every saved read returned its whole window), so this is a guard, not a fix of something seen (stress test 2026-12-01). */
+  if (data.nextPageToken != null && data.nextPageToken !== '') {
+    var more = new Error('The calendar response said more pages remain');
+    more.morePages = true;
+    throw more;
+  }
   if (!Array.isArray(data.events) && !CALENDAR_FIELDS.some(function (k) { return Object.prototype.hasOwnProperty.call(data, k); })) {
     throw new Error('The calendar response held no events list and nothing that marks it as a calendar');
   }

@@ -137,7 +137,7 @@ function marksFromDm(messages, store, rows, restore) {
   var answeredSamples = JSON.parse(JSON.stringify((store.audit && store.audit().answered) || {})), badMissReplies = [];
   /* A restored item is fenced: a reply typed before the request cannot reject it again, however it comes to be read again (a same-day re-run, a
    * reply the ledger no longer remembers). `hashes` tells an edited reply from one already processed. */
-  var fences = (restore && restore.fences) || {}, hashes = (restore && restore.hashes) || {}, rejectedAt = {}, fencedKeys = {}, fencedReplies = [];
+  var fences = (restore && restore.fences) || {}, hashes = (restore && restore.hashes) || {}, rejectedAt = {}, fencedKeys = {}, fencedReplies = [], edited = [];
   seen.forEach(function (id) { known[id] = 1; });
 
   messages.forEach(function (m) {
@@ -161,7 +161,11 @@ function marksFromDm(messages, store, rows, restore) {
     /* A thread reply whose digest was not read is not placed by time against some other digest: it is counted, applies nothing,
      * and is reported. */
     if (!memo) { if (inThread && !known[m.id]) orphans.push(m.id); return; }
-    if (known[m.id]) return;
+    /* A reply already read is read again only if its text has changed since. An edit keeps the reply's timestamp, so it used to be skipped as
+     * known: a paste the digest held back and asked to be sent with fewer numbers, edited down, was never read and the warning went away
+     * (stress test 2026-12-01). A reply read before replies were fingerprinted has nothing to compare with and stays as it was. */
+    var wasRead = !!known[m.id];
+    if (wasRead && (hashes[m.id] === undefined || hashes[m.id] === restoreLib.hashOf(m.body))) return;
     var forDate = memo.date, keys = memo.keys, asked = memo.asked;
 
     /* Under a digest this ledger did not produce. Its numbers belong to somebody else's
@@ -175,27 +179,30 @@ function marksFromDm(messages, store, rows, restore) {
     }
     if (!keys.length && !asked.length) return;    // no memo for that digest
 
-    known[m.id] = 1;
-    seen.push(m.id);
+    if (!wasRead) { known[m.id] = 1; seen.push(m.id); }
 
     var marks = L.parseMarks(m.body, keys.length, asked.length);
     var typedAt = parseFloat(m.id) * 1000, hash = restoreLib.hashOf(m.body), before = hashes[m.id];
+    if (wasRead) edited.push(m.body.trim().split('\n')[0]);
+    // Every reply read is fingerprinted, a held one too: that is what lets an edit to it be seen.
+    var remember = function () { hashes[m.id] = hash; };
+    var held = function (x) { mass.push(x); remember(); };
     /* One reply rejecting most of the list is almost certainly something pasted into the DM,
      * not a correction: a real one is a handful of numbers, and a wrong rejection hides the
      * item from every later digest. Nothing is applied, and the reader is told once. */
     if (marks.wrong.length >= 4 && marks.wrong.length * 2 > keys.length) {
-      mass.push({ text: m.body.trim().split('\n')[0], count: marks.wrong.length, of: keys.length, date: forDate });
+      held({ text: m.body.trim().split('\n')[0], count: marks.wrong.length, of: keys.length, date: forDate });
       return;
     }
     /* Neither kind alone reaches the line, but together they do: 3 rejections and 3 "already known" over a list of 6 is one paste. */
     var both = marks.wrong.length + marks.knew.length;
     if (both >= 4 && both * 2 > keys.length && !(marks.knew.length >= 4 && marks.knew.length * 2 > keys.length)) {
-      mass.push({ kind: 'marks', text: m.body.trim().split('\n')[0], count: both, of: keys.length, wrong: marks.wrong.length, knew: marks.knew.length, date: forDate });
+      held({ kind: 'marks', text: m.body.trim().split('\n')[0], count: both, of: keys.length, wrong: marks.wrong.length, knew: marks.knew.length, date: forDate });
       return;
     }
     // The same guard for "already known": a pasted k-range over most of the list is not a correction either.
     if (marks.knew.length >= 4 && marks.knew.length * 2 > keys.length) {
-      mass.push({ kind: 'known', text: m.body.trim().split('\n')[0], count: marks.knew.length, of: keys.length, date: forDate });
+      held({ kind: 'known', text: m.body.trim().split('\n')[0], count: marks.knew.length, of: keys.length, date: forDate });
       return;
     }
     var fencedOut = function (i) { var k = keys[i - 1]; return !!(k && fences[k] && typedAt < fences[k]); };
@@ -207,7 +214,7 @@ function marksFromDm(messages, store, rows, restore) {
       marks = Object.assign({}, marks, { wrong: marks.wrong.filter(function (i) { return !fencedOut(i); }), knew: marks.knew.filter(function (i) { return !fencedOut(i); }) });
     }
     // A reply that was reported (edited, or not known to be unchanged) keeps its old hash, so a same-day re-run reports it again instead of losing the warning.
-    if (!(touched.length && before !== hash)) hashes[m.id] = hash;
+    if (!(touched.length && before !== hash)) remember();
     /* The guard counts per digest, not only per reply: one paste can arrive as several messages. What this digest's items already carry as rejected in
      * the ledger (an earlier run's, or an earlier reply in this one, which has been applied to the rows by now), plus what this reply would add,
      * must not pass the same line. */
@@ -218,7 +225,7 @@ function marksFromDm(messages, store, rows, restore) {
     keys.forEach(function (k) { if (isRejected[k]) already++; });
     var together = already + Object.keys(newKeys).length;
     if (Object.keys(newKeys).length && together >= 4 && together * 2 > keys.length) {
-      mass.push({ kind: 'together', text: m.body.trim().split('\n')[0], count: together, of: keys.length, date: forDate });
+      held({ kind: 'together', text: m.body.trim().split('\n')[0], count: together, of: keys.length, date: forDate });
       return;
     }
     marks.wrong.forEach(function (i) { var k = keys[i - 1]; if (k && !(typedAt <= rejectedAt[k])) rejectedAt[k] = typedAt; });
@@ -280,7 +287,7 @@ function marksFromDm(messages, store, rows, restore) {
   });
 
   return { answered: answeredSamples, unreadMiss: badMissReplies, marked: marked, wrong: wrong, knew: knew, seen: seen, misses: misses, checked: checked,
-           fencedReplies: fencedReplies, fencedKeys: fencedKeys, rejectedAt: rejectedAt,
+           fencedReplies: fencedReplies, fencedKeys: fencedKeys, rejectedAt: rejectedAt, edited: edited,
            ignored: ignored, unread: unread, badRange: badRange, rangesWrong: rangesWrong, rangesKnew: rangesKnew, foreign: foreign, dates: dates, mass: mass, rejected: rejected, spot: spot, applied: applied, orphaned: orphans };
 }
 
@@ -551,6 +558,11 @@ function mainInner(argv) {
       read = { state: 'unknown', reason: 'the response could not be parsed' };
     } else if (got.unparsed) {
       read = { state: 'unknown', reason: got.unparsed + ' message' + (got.unparsed === 1 ? '' : 's') + ' could not be parsed' };
+    } else if (Array.isArray(source.pages)) {
+      /* One page that is text with no message in it (an error sentence where a page of messages should be) used to pass unseen whenever another
+       * page parsed: the read counted as complete, and whatever that page held read as cleared (stress test 2026-12-01). */
+      var bad = source.pages.map(function (p, i) { return p && typeof p.text === 'string' && withoutHeader(p.text).trim() && !/^Message TS:/m.test(p.text) ? i + 1 : 0; }).filter(Boolean)[0];
+      if (bad) read = { state: 'unknown', reason: 'page ' + bad + ' of ' + source.pages.length + ' could not be parsed' };
     }
     // Duplicate source entries cannot override an uncertain fetch. Pages belong in pages[].
     if (!sourceCoverage[key] || sourceCoverage[key].state === 'complete') sourceCoverage[key] = read;
@@ -753,7 +765,7 @@ function mainInner(argv) {
   }
   if (!calendarError) {
     try { events = parseEvents(calendarSource, { tzOffset: Number(cfg.tzOffset) || 0 }); }
-    catch (e) { events = []; calendarError = e.message; }
+    catch (e) { events = []; calendarError = e.message; if (e.morePages) calendarWhy = 'the calendar response said more pages remain and only the first was handed over'; }
   }
 
   var opts = { exec: self, today: today, contacts: cfg.contacts || null,
@@ -988,7 +1000,7 @@ function mainInner(argv) {
     principals: cfg.supporting,
     muted: muted, mutes: L.suggestMutes(rows).filter(function (s) { return !already[s.phrase]; }),
     learnedNow: fresh, learnedAll: learned,
-    spotCheck: sample, recall: score, dark: result.dark, ignoredReplies: replies.ignored, restoreNotes: restoreNotes, restoreNotesMore: restoreNotes.more || 0, restoreDamaged: !!(queuedRestores && queuedRestores.damaged), fencedReplies: replies.fencedReplies, unreadReplies: replies.unread, unreadRangeReplies: replies.badRange, unreadMissReplies: replies.unreadMiss, markedRanges: { wrong: replies.rangesWrong, knew: replies.rangesKnew },
+    spotCheck: sample, recall: score, dark: result.dark, ignoredReplies: replies.ignored, restoreNotes: restoreNotes, restoreNotesMore: restoreNotes.more || 0, restoreDamaged: !!(queuedRestores && queuedRestores.damaged), fencedReplies: replies.fencedReplies, editedReplies: replies.edited, unreadReplies: replies.unread, unreadRangeReplies: replies.badRange, unreadMissReplies: replies.unreadMiss, markedRanges: { wrong: replies.rangesWrong, knew: replies.rangesKnew },
     replyKey: replyKey, gapLine: status.gapLine(prevGap), dmLookup: lookup, unmatchedReplies: unmatchedReplies, ownerUnknown: ownerUnknown, inertReplies: inertReplies, dmUnreadable: dmUnreadable,
     /* Conversations skipped, not threads. One counter served both, and only the
        conversation count was reduced by it — so skipping a thread under-reported how

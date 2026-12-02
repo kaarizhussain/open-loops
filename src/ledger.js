@@ -635,7 +635,10 @@ function applyMarks(rows, keys, marks) {
   var set = function (nums, verdict) {
     (nums || []).forEach(function (i) {
       var row = byKey[keys[i - 1]];
-      if (row && !cell(row[COL.verdict])) { row[COL.verdict] = verdict; n++; }
+      /* A rejection replaces an earlier "already known": the item is still listed, so a later "3" is the reader changing their mind, and it used to
+       * do nothing, silently (stress test 2026-12-01). The other way stays: "k" does not bring back an item rejected for good; restoring does. */
+      var was = row && cell(row[COL.verdict]);
+      if (row && (!was || (verdict === 'x' && isKnown(was)))) { row[COL.verdict] = verdict; n++; }
     });
   };
   set(marks.wrong, 'x');
